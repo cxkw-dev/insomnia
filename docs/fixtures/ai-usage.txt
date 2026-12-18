@@ -1,11 +1,11 @@
 hdr|coral|✻ claude
-warn|▸ work account|org · $25 left · active
-bar|coral|monthly spend|87|spent $175 of $200
+warn|  work account|org · spent $1248.60 · no cap reported · stale 2h
 ok|  personal|max · 42% used
 bar|coral|5h window|9|91% left · reset in 2h · Sat 2:30 PM
 bar|coral|weekly|42|58% left · reset in 3d · Mon 3:49 AM
 hdr|teal|◎ openai codex
-bad|▸ personal|pro · 96% used · active
+bad|▸ personal|pro · 8,000 credits left · active
+⚠ 8,000 promotional credits · expire in 12d · Dec 31, 2026 18:00 CST
 bar|teal|weekly|96|4% left · reset in 4d · Tue 9:00 AM
 warn|  work account|business · 61% used
 bar|teal|monthly credits|61|39% left · billing in 9d · Sun 7:00 PM

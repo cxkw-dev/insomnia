@@ -8,7 +8,7 @@
 
 use std::io::Read;
 use std::os::unix::process::CommandExt;
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -214,8 +214,35 @@ fn parse_container(line: &str) -> Option<Container> {
 /// its own process group, so on timeout everything it started — `curl`,
 /// subshells — is killed with it rather than orphaned.
 pub fn poll_card(cfg: &CardConfig, timeout: Duration) -> Result<Vec<CardRow>, String> {
+    card_output(cfg, timeout, false).map(|output| parse_rows(&output))
+}
+
+/// The Mac helper can transport structured usage independently of the
+/// terminal's 64-row rendering budget. Custom cards keep their line protocol.
+pub fn snapshot_card(
+    cfg: &CardConfig,
+    timeout: Duration,
+) -> Result<(Vec<CardRow>, Vec<serde_json::Value>), String> {
+    let output = card_output(cfg, timeout, true)?;
+    let mut text = Vec::new();
+    let mut usage = Vec::new();
+    for line in output.lines() {
+        if let Some(json) = line.strip_prefix("usage-v1|") {
+            let batch: Vec<serde_json::Value> =
+                serde_json::from_str(json).map_err(|_| "invalid usage data".to_owned())?;
+            usage.extend(batch);
+        } else {
+            text.push(line);
+        }
+    }
+    Ok((parse_rows(&text.join("\n")), usage))
+}
+
+fn card_output(cfg: &CardConfig, timeout: Duration, structured: bool) -> Result<String, String> {
+    let deadline = Instant::now() + timeout;
     let mut child = Command::new("sh")
         .args(["-c", &cfg.command])
+        .env("INSOMNIA_USAGE_JSON", if structured { "1" } else { "0" })
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -224,11 +251,33 @@ pub fn poll_card(cfg: &CardConfig, timeout: Duration) -> Result<Vec<CardRow>, St
         .map_err(|e| format!("could not start: {e}"))?;
     let stdout = drain(child.stdout.take());
     let stderr = drain(child.stderr.take());
-    let status = wait_or_kill(&mut child, timeout)
-        .ok_or_else(|| format!("timed out after {}s", timeout.as_secs()))?;
-    let stdout = stdout.join().unwrap_or_default();
+    // A child can exit before a grandchild closes the inherited pipes.
+    // Apply the same deadline to both pipe readers and the process itself.
+    let mut status = None;
+    while Instant::now() < deadline {
+        if status.is_none() {
+            match child.try_wait() {
+                Ok(exit) => status = exit,
+                Err(_) => break,
+            }
+        }
+        if status.is_some() && stdout.is_finished() && stderr.is_finished() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+    let Some(status) = status.filter(|_| stdout.is_finished() && stderr.is_finished()) else {
+        extern "C" {
+            fn killpg(pgrp: i32, sig: i32) -> i32;
+        }
+        // SAFETY: process_group(0) gave this command its own process group.
+        unsafe { killpg(child.id() as i32, 9) };
+        let _ = child.wait();
+        return Err(format!("timed out after {}s", timeout.as_secs()));
+    };
+    let stdout = stdout.join().map_err(|_| "stdout reader failed")??;
     if !status.success() {
-        let stderr = stderr.join().unwrap_or_default();
+        let stderr = stderr.join().map_err(|_| "stderr reader failed")??;
         let why = stderr.lines().map(str::trim).find(|l| !l.is_empty());
         return Err(match (status.code(), why) {
             (Some(code), Some(why)) => format!("exit {code}: {why}"),
@@ -236,40 +285,23 @@ pub fn poll_card(cfg: &CardConfig, timeout: Duration) -> Result<Vec<CardRow>, St
             (None, _) => "killed by a signal".into(),
         });
     }
-    Ok(parse_rows(&stdout))
+    Ok(stdout)
 }
 
-/// Read a pipe to the end on its own thread, so a chatty command can never
-/// fill the pipe and deadlock against our wait.
-fn drain(pipe: Option<impl Read + Send + 'static>) -> thread::JoinHandle<String> {
+fn drain(pipe: Option<impl Read + Send + 'static>) -> thread::JoinHandle<Result<String, String>> {
     thread::spawn(move || {
+        const MAX_BYTES: usize = 1024 * 1024;
         let mut bytes = Vec::new();
-        if let Some(mut pipe) = pipe {
-            let _ = pipe.read_to_end(&mut bytes);
+        if let Some(pipe) = pipe {
+            pipe.take(MAX_BYTES as u64 + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|e| e.to_string())?;
         }
-        String::from_utf8_lossy(&bytes).into_owned()
+        if bytes.len() > MAX_BYTES {
+            return Err("card output exceeded 1 MiB".into());
+        }
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
     })
-}
-
-fn wait_or_kill(child: &mut Child, timeout: Duration) -> Option<std::process::ExitStatus> {
-    extern "C" {
-        fn killpg(pgrp: i32, sig: i32) -> i32;
-    }
-    const SIGKILL: i32 = 9;
-    let deadline = Instant::now() + timeout;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return Some(status),
-            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(50)),
-            _ => {
-                // SAFETY: plain syscall; the group id is our child's pid,
-                // which `process_group(0)` made a group leader.
-                unsafe { killpg(child.id() as i32, SIGKILL) };
-                let _ = child.wait();
-                return None;
-            }
-        }
-    }
 }
 
 fn parse_rows(stdout: &str) -> Vec<CardRow> {
@@ -431,6 +463,24 @@ mod tests {
             accent: None,
             side: Default::default(),
         }
+    }
+
+    #[test]
+    fn snapshot_separates_usage_from_custom_rows() {
+        let cfg =
+            card(r#"echo 'ok|first|a'; echo 'usage-v1|[{"service":"codex","balance":6.75}]'"#);
+        let (rows, readings) = snapshot_card(&cfg, Duration::from_secs(3)).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(readings[0]["balance"], 6.75);
+        assert!(snapshot_card(&card("echo 'usage-v1|broken'"), Duration::from_secs(3)).is_err());
+    }
+
+    #[test]
+    fn a_grandchild_cannot_hold_the_pipes_past_the_deadline() {
+        let start = Instant::now();
+        let result = poll_card(&card("sleep 10 & exit 0"), Duration::from_millis(200));
+        assert!(result.unwrap_err().starts_with("timed out"));
+        assert!(start.elapsed() < Duration::from_secs(3));
     }
 
     #[test]

@@ -2,28 +2,31 @@ import AppKit
 import CoreText
 import SwiftUI
 
+// Native equivalents of dawn & dusk's semantic tokens (ds/tokens.css).
 enum Appearance {
-    static func color(_ hex: UInt32) -> Color {
-        Color(
-            .sRGB,
-            red: Double((hex >> 16) & 0xff) / 255,
-            green: Double((hex >> 8) & 0xff) / 255,
-            blue: Double(hex & 0xff) / 255,
-            opacity: 1
-        )
+    private static func pair(_ dawn: UInt32, _ dusk: UInt32) -> Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            let hex = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dusk : dawn
+            return NSColor(srgbRed: CGFloat(hex >> 16) / 255,
+                           green: CGFloat((hex >> 8) & 255) / 255,
+                           blue: CGFloat(hex & 255) / 255, alpha: 1)
+        })
     }
 
-    static let background = color(0x000000)
-    static let surface = color(0x0a0a0a)
-    static let border = color(0x292929)
-    static let text = color(0xfafafa)
-    static let muted = color(0xaaaaaa)
-    static let quiet = color(0x777777)
-    static let track = color(0x242424)
-    static let awake = color(0xffb224)
-    static let warning = color(0xf5a623)
-    static let danger = color(0xff5252)
-    static let success = color(0x9b9b9b)
+    static let background = pair(0xf4efe7, 0x1c1916)
+    static let surface = pair(0xe8e3db, 0x24211e)
+    static let border = pair(0xdcd2c3, 0x3f3832)
+    static let text = pair(0x1f1e1c, 0xece7df)
+    static let muted = pair(0x5e574e, 0xa59e94)
+    static let quiet = pair(0x70695f, 0x948d84)
+    static let track = pair(0xd2cec7, 0x3f3832)
+    static let awake = pair(0xe48f63, 0xf2a57f)
+    static let warning = pair(0xc8962c, 0xf1c36c)
+    static let warningSurface = pair(0xede1cc, 0x393023)
+    static let danger = pair(0xb5523a, 0xe58770)
+    static let terracotta = pair(0xc8694a, 0xd58064)
+    static let honey = pair(0xe0b04f, 0xe8bd6c)
+    static let rose = pair(0x9c4f5f, 0xdd959b)
 }
 
 /// Usage levels that change how a meter reads.
@@ -34,7 +37,7 @@ enum Threshold {
 
 enum Typography {
     static func registerBundledFonts() {
-        for name in ["Geist", "GeistMono"] {
+        for name in ["Outfit", "Figtree", "DMMono-Regular"] {
             guard let url = Bundle.main.url(forResource: name, withExtension: "ttf", subdirectory: "Fonts") else {
                 continue
             }
@@ -42,29 +45,30 @@ enum Typography {
         }
     }
 
+    static func display(_ size: CGFloat) -> Font {
+        .custom("Outfit-ExtraBold", size: size)
+    }
+
     static func sans(_ size: CGFloat, weight: Font.Weight = .regular) -> Font {
-        let name: String
-        switch weight {
-        case .bold: name = "Geist-Bold"
-        case .semibold: name = "Geist-SemiBold"
-        case .medium: name = "Geist-Medium"
-        default: name = "Geist-Regular"
-        }
-        return .custom(name, size: size)
+        .custom("Figtree-Regular", size: size).weight(weight)
     }
 
     static func mono(_ size: CGFloat, weight: Font.Weight = .regular) -> Font {
-        let name = weight == .semibold || weight == .bold ? "GeistMono-SemiBold" : "GeistMono-Regular"
-        return .custom(name, size: size)
+        .custom("DMMono-Regular", size: size).weight(weight)
     }
 }
 
 extension View {
-    /// Small, quiet, single-line secondary text.
     func caption() -> some View {
-        font(Typography.sans(10))
-            .foregroundStyle(Appearance.quiet)
-            .lineLimit(1)
+        font(Typography.sans(11))
+            .foregroundStyle(Appearance.muted)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    func panel() -> some View {
+        padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Appearance.surface, in: RoundedRectangle(cornerRadius: 8))
     }
 }
 
@@ -76,6 +80,21 @@ struct Hairline: View {
 }
 
 enum StatusIcon {
+    static let warningAwake = badge(awake: true)
+    static let warning = badge(awake: false)
+
+    private static func badge(awake: Bool) -> NSImage {
+        let moon = NSImage(systemSymbolName: "moon.fill", accessibilityDescription: nil)!
+        let tint: NSColor = awake ? .systemOrange : .labelColor
+        let symbol = moon.withSymbolConfiguration(.init(paletteColors: [tint]))!
+        return NSImage(size: NSSize(width: 25, height: 22), flipped: false) { _ in
+            symbol.draw(in: NSRect(x: 1, y: 2, width: 18, height: 18))
+            NSColor.systemRed.setFill()
+            NSBezierPath(ovalIn: NSRect(x: 17, y: 14, width: 7, height: 7)).fill()
+            return true
+        }
+    }
+
     static let awake: NSImage = {
         let tint = NSColor(calibratedRed: 1, green: 0.7, blue: 0.14, alpha: 1)
         let symbol = NSImage(systemSymbolName: "moon.fill", accessibilityDescription: nil)!
@@ -117,6 +136,9 @@ enum ProviderIcon {
     /// and `ProviderMark` falls back to a dot in the provider's color.
     static let claude = image(
         bundleID: "com.anthropic.claudefordesktop",
+        resource: "TrayIconTemplate@3x.png"
+    ) ?? image(
+        bundleID: "com.anthropic.claudefordesktop",
         resource: "TrayIconTemplate-Dark@3x.png"
     )
     static let codex = bundledImage("codex", extension: "png")
@@ -127,36 +149,15 @@ enum ProviderIcon {
     }()
 }
 
-struct CrescentGlyph: Shape {
-    func path(in rect: CGRect) -> Path {
-        var path = Path()
-        path.addEllipse(in: rect)
-        path.addEllipse(in: CGRect(
-            x: rect.minX + rect.width * 0.484,
-            y: rect.minY - rect.height * 0.266,
-            width: rect.width * 0.906,
-            height: rect.height * 0.906
-        ))
-        return path
-    }
-}
-
 struct InsomniaWordmark: View {
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 0) {
-            Text("Ins").tracking(-2.6)
-            CrescentGlyph()
-                .fill(Appearance.awake, style: FillStyle(eoFill: true))
-                .frame(width: 30.1, height: 30.1)
-                // The cutout ellipse extends past the disc; hide that outer portion.
-                .clipShape(Circle())
-                .padding(.leading, 0.94)
-                .padding(.trailing, 0.24)
-                .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1.18 }
-            Text("mnia").tracking(-2.6)
+        HStack(spacing: 5) {
+            Image(systemName: "moon.stars.fill")
+                .font(.system(size: 19))
+                .foregroundStyle(Appearance.awake)
+            Text("insomnia").font(Typography.display(26.56)).tracking(-1.33)
         }
-        .font(Typography.sans(47, weight: .semibold))
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Insomnia")
+        .accessibilityLabel("insomnia")
     }
 }

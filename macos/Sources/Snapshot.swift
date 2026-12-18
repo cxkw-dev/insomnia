@@ -10,6 +10,30 @@ struct SnapshotCard: Decodable, Sendable {
     let title: String
     let rows: [CardRow]
     let error: String?
+    var usage: [Usage]?
+
+    init(title: String, rows: [CardRow], error: String?, usage: [Usage]?) {
+        self.title = title
+        self.rows = rows
+        self.error = error
+        self.usage = usage
+    }
+
+    private enum CodingKeys: CodingKey { case title, rows, error, usage }
+
+    init(from decoder: Decoder) throws {
+        let card = try decoder.container(keyedBy: CodingKeys.self)
+        title = try card.decode(String.self, forKey: .title)
+        rows = try card.decode([CardRow].self, forKey: .rows)
+        let failure = try card.decodeIfPresent(String.self, forKey: .error)
+        do {
+            usage = try card.decodeIfPresent([Usage].self, forKey: .usage)
+            error = failure
+        } catch {
+            usage = nil
+            self.error = "Could not read usage data."
+        }
+    }
 }
 
 enum Health: String, Decodable, Sendable {
@@ -61,7 +85,28 @@ enum SnapshotRunner {
         }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: helper)
+        return try await JSONDecoder().decode(Snapshot.self, from: run(process))
+    }
+
+    static func refresh(_ usage: Usage) async throws -> Usage {
+        let process = Process()
+        let config = AccountVisibility.url.deletingLastPathComponent().deletingLastPathComponent()
+        process.executableURL = config.appendingPathComponent("ai-usage.sh")
+        process.arguments = [usage.service]
+        let data = try await run(process, only: usage.id)
+        let prefix = Data("usage-v1|".utf8)
+        guard data.starts(with: prefix),
+              let reading = try JSONDecoder().decode([Usage].self, from: data.dropFirst(prefix.count)).first,
+              reading.id == usage.id, reading.service == usage.service, reading.name == usage.name else {
+            throw AppError.message("Account changed. Refresh the dashboard.")
+        }
+        return reading
+    }
+
+    private static func run(_ process: Process, only: String? = nil) async throws -> Data {
         var environment = ProcessInfo.processInfo.environment
+        environment["INSOMNIA_ONLY"] = only
+        environment["INSOMNIA_USAGE_JSON"] = "1"
         let home = environment["HOME"] ?? NSHomeDirectory()
         environment["PATH"] = [
             "\(home)/.local/bin", "\(home)/.cargo/bin", "/opt/homebrew/bin",
@@ -75,7 +120,7 @@ enum SnapshotRunner {
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             throw AppError.message(message.isEmpty ? "Usage refresh failed." : message)
         }
-        return try JSONDecoder().decode(Snapshot.self, from: output.stdout)
+        return output.stdout
     }
 }
 

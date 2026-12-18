@@ -10,8 +10,8 @@ use serde::Serialize;
 
 /// Per-card deadline. The app gives the whole snapshot 35s, and cards run
 /// in parallel, so this leaves room to report a slow card instead of being
-/// killed with nothing to say. It has to outlast a couple of the card's own
-/// 15s network calls, or one slow request fails the whole card.
+/// killed with nothing to say. The usage collector runs account requests
+/// concurrently with shorter per-request timeouts.
 const CARD_TIMEOUT: Duration = Duration::from_secs(30);
 
 const USAGE: &str = "usage: insomnia-snapshot [--config <path>]";
@@ -20,6 +20,7 @@ const USAGE: &str = "usage: insomnia-snapshot [--config <path>]";
 struct SnapshotCard<'a> {
     title: &'a str,
     rows: Vec<collect::CardRow>,
+    usage: Vec<serde_json::Value>,
     error: Option<String>,
 }
 
@@ -52,18 +53,28 @@ fn main() -> ExitCode {
         let runs: Vec<_> = cfg
             .cards
             .iter()
-            .map(|card| (card, scope.spawn(|| collect::poll_card(card, CARD_TIMEOUT))))
+            .map(|card| {
+                (
+                    card,
+                    scope.spawn(|| collect::snapshot_card(card, CARD_TIMEOUT)),
+                )
+            })
             .collect();
         runs.into_iter()
             .map(|(card, run)| {
                 let result = run.join().unwrap_or_else(|_| Err("crashed".into()));
-                let (rows, error) = match result {
-                    Ok(rows) => (rows, None),
-                    Err(e) => (Vec::new(), Some(format!("Card command failed: {e}"))),
+                let (rows, usage, error) = match result {
+                    Ok((rows, usage)) => (rows, usage, None),
+                    Err(e) => (
+                        Vec::new(),
+                        Vec::new(),
+                        Some(format!("Card command failed: {e}")),
+                    ),
                 };
                 SnapshotCard {
                     title: &card.title,
                     rows,
+                    usage,
                     error,
                 }
             })

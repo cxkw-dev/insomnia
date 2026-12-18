@@ -34,6 +34,10 @@ update() { # update <source> <target> <mode> — always install the latest copy
   fi
 }
 
+mkdir -p "$repo_root/dist"
+swiftc -O -swift-version 6 -parse-as-library -target "$(uname -m)-apple-macosx13.0" \
+  "$repo_root"/shared/*.swift "$repo_root"/cards/*.swift -o "$repo_root/dist/usage-card"
+update "$repo_root/dist/usage-card" "$dest/usage-card" 700
 place "$repo_root/cards/config.example.toml" "$dest/config.toml" 600
 update "$repo_root/cards/ai-usage.sh" "$dest/ai-usage.sh" 700
 place "$repo_root/cards/accounts.conf.example" "$dest/ai-usage/accounts.conf" 600

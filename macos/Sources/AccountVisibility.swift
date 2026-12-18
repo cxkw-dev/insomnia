@@ -21,7 +21,7 @@ enum AccountVisibility {
     }
 
     static func hidden() -> [Entry] {
-        lines().compactMap { line in
+        ((try? lines()) ?? []).compactMap { line in
             let w = words(line)
             return w.count >= 3 && w[2] == "hidden" ? Entry(service: w[0], name: w[1]) : nil
         }
@@ -30,10 +30,14 @@ enum AccountVisibility {
     /// Hide or show one account. Showing keeps the line without `hidden`, so
     /// the account stays listed (as "not logged in" if it has no login).
     static func setHidden(_ hidden: Bool, service: String, name: String) throws {
-        var lines = lines()
+        var lines = try lines()
         let line = hidden ? "\(service) \(name) hidden" : "\(service) \(name)"
         if let index = lines.firstIndex(where: { words($0).prefix(2) == [service, name] }) {
-            lines[index] = line
+            let comment = lines[index].firstIndex(of: "#").map { " " + lines[index][$0...] } ?? ""
+            lines[index] = line + comment
+            for extra in lines.indices.reversed() where extra > index && words(lines[extra]).prefix(2) == [service, name] {
+                lines.remove(at: extra)
+            }
         } else if hidden {
             if lines.last == "" { lines.removeLast() }
             lines.append(line)
@@ -43,8 +47,10 @@ enum AccountVisibility {
         try write(lines)
     }
 
-    private static func lines() -> [String] {
-        guard let text = try? String(contentsOf: url, encoding: .utf8) else { return [] }
+    private static func lines() throws -> [String] {
+        let text: String
+        do { text = try String(contentsOf: url, encoding: .utf8) }
+        catch CocoaError.fileReadNoSuchFile { return [] }
         return text.components(separatedBy: "\n")
     }
 

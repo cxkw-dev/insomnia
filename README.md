@@ -28,7 +28,7 @@ This repo contains **two separate apps**. Use either one, or both:
 |  | Terminal app | Menu bar app |
 |--|--------------|--------------|
 | **Start it** | run `insomnia` | starts at login; click ☾ |
-| **Keeps awake** | display, system, lid-closed, disks — you pick; for a set time or until you quit | display only, while the switch is on |
+| **Keeps awake** | display, system, lid-closed, disks — you pick; for a set time or until you quit | display only, for a set time or until switched off |
 | **Shows** | your cards, Docker containers, the session timer | your cards, with AI accounts grouped into Enterprise and Personal |
 | **Built from** | [`terminal/`](terminal/) (Rust) | [`macos/`](macos/) (Swift + a Rust helper from `terminal/`) |
 | **Install** | `make install` | `make install-app` |
@@ -39,12 +39,12 @@ appears in both apps. The optional [AI usage card](#ai-usage-card) is one of
 those.
 
 **macOS only.** Both hold IOKit power assertions themselves. They never run
-`caffeinate`, need no sudo, and start no helper process.
+`caffeinate`, and need no sudo. Dashboard commands run separately.
 
 ## Install
 
 You need a Mac, [Rust](https://rustup.rs), and the Command Line Tools
-(`xcode-select --install`, needed for the menu bar app).
+(`xcode-select --install`, needed for the menu bar app and AI card).
 
 ```sh
 git clone https://github.com/cxkw-dev/insomnia && cd insomnia
@@ -57,9 +57,9 @@ make setup         # optional: a starter config and the AI usage card (both apps
 Install one app or both. Each install is a **copy**: after you pull changes,
 rerun the matching `make` target to get them.
 
-`make setup` writes `~/.config/insomnia/config.toml`, the AI usage script, and
+`make setup` writes `~/.config/insomnia/config.toml`, the AI usage script, its Swift formatter, and
 an empty account list. It never overwrites your config or account list; the
-script itself is updated to this checkout's version each time. Without it,
+script and formatter are updated together. Without it,
 both apps run on defaults.
 
 To remove the menu bar app and its login item: `make uninstall-app`.
@@ -113,18 +113,51 @@ Click the moon to open the popover. It shows:
 
 - **AI accounts** from the [AI usage card](#ai-usage-card), grouped into
   **Enterprise** and **Personal**, each with its quota meters and reset
-  times. An account near its limit, stale, or logged out is tinted.
+  times. Claude shows the account's **usage cost** even when no cap is
+  reported. A stale badge marks the last saved reading if a refresh fails.
 - **Every other card** below, as plain rows.
 
-**Accounts** in the footer opens a list of every AI account with a switch.
+**accounts** in the footer opens a list of every AI account with a switch.
 Turn one off and it disappears from both apps, and the card stops fetching
 it; turn it back on any time. See [turning an account off](#turning-an-account-off).
 
-The switch beside the wordmark keeps the **display** awake; the moon turns
-amber while it's on. Turn it off or quit the app to release it. (The
-terminal app is the one for system, lid-closed, or timed holds.)
+The switch beside the wordmark keeps the **display** awake until you turn
+it off or quit. The moon turns amber while it's on. Open the **keep awake**
+menu to start a 30-minute, 1-hour, 2-hour or 4-hour session. The menu shows
+the end time. Choose **until turned off** to remove the timer.
 
-The popover refreshes when you open it and every minute in the background.
+Click **Enterprise** or **Personal** to collapse or expand that group.
+Insomnia remembers your choice. Credit warnings within 14 days still appear
+in the collapsed heading. A red dot on the moon also flags upcoming deadlines.
+
+The **bell** enables optional macOS notifications. Allow them at the system
+prompt. While running, Insomnia checks fresh balances for the 14-day, 7-day,
+24-hour and 1-hour thresholds. Each deadline gets one notification per
+threshold. If several thresholds passed while offline, only the most recent
+one is sent. The notification includes the amount and deadline.
+
+Dashboard labels and values render in lowercase. Account names keep their
+original spelling in the configuration. The half-circle in the footer
+lets you follow **system** appearance (the
+default) or choose [Dawn](docs/menubar-dawn.png) or [Dusk](docs/menubar.png) from the
+[dawn & dusk](https://github.com/cxkw-dev/dawn-and-dusk) palette.
+
+Insomnia checks every minute on power and roughly every five minutes on
+battery. Background checks pause when the display sleeps. Opening the
+popover or waking the display can trigger a fresh check.
+It reuses readings less than 30 seconds old and skips overlapping checks.
+**refresh** (⌘R) runs the cards again, subject to the provider cache.
+Click an account's refresh arrow to retry just that account immediately.
+Failures show the cause where available. A failed card retains its last
+readings while successful cards update independently.
+
+Use the chart icon next to a balance or spend amount to open a 7-day or
+30-day history. Insomnia stores one local reading per hour. After 24 hours
+of comparable credit readings, it estimates daily net use and how many
+credits may expire unused at the next deadline. It assumes the earliest
+credits are used first. It skips stale readings, increases in balance,
+changed deadlines and gaps over 36 hours. This is an estimate from observed
+balances. Top-ups and spending between polls can offset one another.
 
 ### Grouping accounts
 
@@ -196,7 +229,7 @@ adds it to your config, so it shows up in both apps.
 
 | service | accounts come from | needs |
 |---------|--------------------|-------|
-| Claude | Claude Code's login and Claude Desktop's active session | `jq`, `curl` |
+| Claude | Claude Code's Keychain login and saved Claude Code accounts | `jq`, `curl` |
 | Codex | `~/.codex/auth.json`, shared by the Codex CLI and app | `jq`, `curl` |
 | Copilot | every account in `gh auth status` | `jq`, `curl`, [`gh`](https://cli.github.com) |
 
@@ -231,21 +264,53 @@ deleted — remove the word (or flip the switch back) to bring it back:
 claude old-job hidden
 ```
 
-A captured account keeps refreshing while it's logged in somewhere the card
-can see. Once it's logged out everywhere it eventually goes `stale`, and the
-row says so rather than showing old numbers as current; capture it again to
-revive it.
+The collector reads live logins without changing them. It can renew its own
+detached snapshots after a 401. If a CLI rotates a saved token, sign in
+again and repeat the capture under the same name. A separate Claude Desktop
+account needs a matching Claude Code login or capture. Desktop identity is
+used for discovery only. Insomnia does not inspect other processes or
+decrypt the browser session.
+
+### Codex credit expirations
+
+For a positive personal balance, both apps show the remaining credits by
+type and deadline, earliest first. The date and time use your Mac's local
+time zone. A warning appears in the dashboard within 14 days of expiration.
+Weekly resets and workspace spending limits have their own meters.
+
+Insomnia reads OpenAI's remaining balance for the same account and caches
+it for up to five minutes while the total stays the same. If dates are
+missing or the totals disagree, the affected credits show **expiry
+unavailable**. Your usage meters still work independently.
+
+### Claude usage cost
+
+Insomnia shows Claude's reported spend for the account. It does not
+calculate seat fees or an organization-wide invoice. A positive monthly
+cap adds a percentage meter. A missing amount stays unavailable, even when
+the provider supplies a cap. The footer time records the last dashboard
+refresh, so check the account's stale badge before relying on the amount.
 
 ### Privacy
 
-Everything stays in `~/.config/insomnia/ai-usage/` (mode 700): captured
-logins, a short response cache, and trend samples. The script talks only to
-each provider's own usage and sign-in endpoints — the same undocumented ones
-their apps use, so they can change without notice. A login is refreshed only
-when its token has expired or been refused, one run at a time (the two apps
-share a lock), and tokens never appear on a command line. Reading Claude
-Desktop's session may prompt once for Keychain access to "Claude Safe
-Storage".
+The private `~/.config/insomnia/ai-usage/` directory holds captured logins,
+response caches, trends and `history.json`. History is keyed by a digest of
+the provider and account ID. It retains 30 days of amounts, observation
+times, units and next expiration times. The app stores notification and
+display preferences in macOS defaults. Avoid sharing the private directory.
+
+Provider requests go only to the service's usage, balance and authentication
+endpoints. These endpoints can change. The script passes credentials to
+curl through standard input. Live provider logins stay read-only.
+
+### Data flow
+
+The collector runs accounts concurrently and sends results to
+`usage-card`. Both apps share the normalized records in `shared/Usage.swift`.
+The terminal gets the text protocol. The Mac helper accepts a `usage-v1|`
+JSON line and passes the records to the app separately from custom rows.
+Custom cards retain their original line protocol. Each command has a
+1 MiB output limit and its timeout covers inherited pipes.
 
 ## Configuration
 

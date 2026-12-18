@@ -26,7 +26,7 @@ run:
 	$(CARGO) run
 
 SWIFTC := swiftc -typecheck -swift-version 6 -parse-as-library \
-	-target $(shell uname -m)-apple-macosx13.0 macos/Sources/*.swift
+	-target $(shell uname -m)-apple-macosx13.0 shared/*.swift macos/Sources/*.swift
 
 check:
 	$(CARGO) fmt --check
@@ -34,7 +34,9 @@ check:
 	$(CARGO) test --quiet
 	$(SWIFTC)
 	$(SWIFTC) -D DESIGN_PREVIEW
+	sh macos/test.sh
 	bash -n cards/ai-usage.sh
+	if command -v jq >/dev/null; then bash cards/test-ai-usage.sh; else echo "Skipping AI usage tests (jq missing)"; fi
 	for f in cards/setup.sh macos/*.sh docs/screenshots.sh; do sh -n "$$f" || exit 1; done
 
 test:

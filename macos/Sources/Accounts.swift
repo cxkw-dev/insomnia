@@ -45,9 +45,9 @@ enum AIProvider {
 
     var color: Color {
         switch self {
-        case .claude: Appearance.color(0xd97757)
-        case .codex: Appearance.color(0x6978f5)
-        case .copilot: Appearance.color(0x8534f3)
+        case .claude: Appearance.terracotta
+        case .codex: Appearance.honey
+        case .copilot: Appearance.rose
         }
     }
 
@@ -91,6 +91,20 @@ struct AccountGroups: Decodable, Sendable {
 }
 
 struct AIAccount: Identifiable {
+    struct CreditExpiry {
+        let credits: String
+        let deadline: String?
+        let countdown: String
+        let urgent: Bool
+
+        init(_ grant: Usage.Grant, now: TimeInterval) {
+            credits = grant.title
+            deadline = grant.expires.map(Usage.timestamp)
+            countdown = grant.countdown(at: now)
+            urgent = grant.urgent(at: now)
+        }
+    }
+
     struct Meter {
         let name: String
         let percent: UInt8
@@ -101,17 +115,58 @@ struct AIAccount: Identifiable {
     let provider: AIProvider
     let category: AccountCategory
     let name: String
+    let usage: Usage?
     let detail: String?
+    let spend: String?
+    let stale: String?
     let health: Health?
+    var creditExpiries: [CreditExpiry] = []
     var meters: [Meter] = []
 
+    init?(_ reading: Usage, groups: AccountGroups, now: TimeInterval) {
+        guard let source = AIProvider(service: reading.service) else { return nil }
+        usage = reading
+        provider = source
+        name = reading.name
+        id = reading.id
+        let plan = reading.plan?.lowercased() ?? ""
+        let org = ["org","business","enterprise","team","ent","biz"].contains(plan)
+        category = groups.category(for: name) ?? (org ? .enterprise : .personal)
+        let text = reading.summary(compact: true)
+        detail = text.isEmpty ? nil : text
+        spend = reading.spend.map { $0.display($0.amount) }
+        stale = reading.staleLabel(at: now)
+        health = Health(rawValue: reading.status(at: now)) ?? .good
+        creditExpiries = reading.displayedGrants.map { CreditExpiry($0, now: now) }
+        meters = reading.meters.map { Meter(name: $0.name, percent: UInt8(clamping: $0.percent), detail: $0.detail(at: now)) }
+    }
+
+    // Compatibility for handwritten cards using the original row protocol.
     init(id: String, provider: AIProvider, row: CardRow, groups: AccountGroups) {
+        usage = nil
         self.id = id
         self.provider = provider
         name = row.name.replacingOccurrences(
             of: "^[▸›\\s]+", with: "", options: .regularExpression
         )
-        detail = row.detail
+        // Keep the shared card text readable in the terminal. Promote Claude's
+        // "spent <amount>" and freshness fields to separate labels here.
+        var parts = row.detail?.components(separatedBy: " · ") ?? []
+        if provider == .claude, let i = parts.firstIndex(where: { $0.hasPrefix("spent ") }) {
+            let amount = String(parts.remove(at: i).dropFirst("spent ".count))
+            spend = amount.replacingOccurrences(
+                of: #"(?<=\d)(?=(?:\d{3})+\.)"#, with: ",", options: .regularExpression
+            )
+            parts.removeAll { $0 == "org" }
+        } else {
+            spend = nil
+        }
+        if let i = parts.firstIndex(where: { $0 == "stale" || $0.hasPrefix("stale ") }) {
+            stale = parts.remove(at: i)
+        } else {
+            stale = nil
+        }
+        detail = parts.isEmpty ? nil : parts.joined(separator: " · ")
         health = row.health
         let planWords = Set((row.detail ?? "").lowercased().components(
             separatedBy: CharacterSet.alphanumerics.inverted
@@ -145,7 +200,12 @@ struct DashboardContent {
 /// "nearest limit" rollup, stay with the card.
 func parseDashboard(_ snapshotCards: [SnapshotCard], groups: AccountGroups) -> DashboardContent {
     var content = DashboardContent()
+    let now = Date().timeIntervalSince1970
+    var seen = Set<String>()
     for (cardIndex, card) in snapshotCards.enumerated() {
+        for reading in card.usage ?? [] where seen.insert(reading.id).inserted {
+            if let account = AIAccount(reading, groups: groups, now: now) { content.accounts.append(account) }
+        }
         let hasAISection = card.rows.contains { $0.section && AIProvider(section: $0.name) != nil }
         var provider: AIProvider?
         var account: AIAccount?

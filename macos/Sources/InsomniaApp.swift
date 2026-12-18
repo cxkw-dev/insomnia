@@ -38,15 +38,20 @@ struct InsomniaApp: App {
         MenuBarExtra {
             DashboardView(model: model)
         } label: {
-            if model.isAwake {
+            if model.creditWarning {
+                Image(nsImage: model.isAwake ? StatusIcon.warningAwake : StatusIcon.warning)
+                    .resizable()
+                    .frame(width: 21, height: 18)
+                    .accessibilityLabel(model.isAwake ? "insomnia, display awake, credits expiring" : "insomnia, credits expiring")
+            } else if model.isAwake {
                 Image(nsImage: StatusIcon.awake)
                     .resizable()
                     .frame(width: 18, height: 18)
-                    .accessibilityLabel("Insomnia: display awake")
+                    .accessibilityLabel("insomnia, display awake")
             } else {
                 Image(systemName: "moon.fill")
                     .font(.system(size: 15, weight: .medium))
-                    .accessibilityLabel("Insomnia: display sleep normal")
+                    .accessibilityLabel("insomnia, display sleep normal")
             }
         }
         .menuBarExtraStyle(.window)

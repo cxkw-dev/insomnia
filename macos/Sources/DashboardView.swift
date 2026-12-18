@@ -4,12 +4,55 @@ import SwiftUI
 struct DashboardView: View {
     @ObservedObject var model: DashboardModel
 
+    @AppStorage("appearance") private var theme = "system"
+
+    // MenuBarExtra doesn't propagate preferredColorScheme to its AppKit panel.
+    // Resetting the app override lets macOS resume following system changes.
+    private func applyTheme(_ selection: String) {
+        NSApp.appearance = switch selection {
+        case "dawn": NSAppearance(named: .aqua)
+        case "dusk": NSAppearance(named: .darkAqua)
+        default: nil
+        }
+    }
+
+    @ViewBuilder private var mainContent: some View {
+        if model.isEditingAccounts {
+            AccountsEditor(model: model)
+        } else {
+            dashboard
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .center) {
                 InsomniaWordmark()
                 Spacer()
-                Toggle("Keep display awake", isOn: Binding(
+                Menu {
+                    ForEach([30, 60, 120, 240], id: \.self) { minutes in
+                        Button(minutes == 30 ? "30 minutes" : minutes == 60 ? "1 hour" : "\(minutes / 60) hours") {
+                            model.setAwake(true, for: Double(minutes * 60))
+                        }
+                    }
+                    Divider()
+                    Button("until turned off") { model.setAwake(true) }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "timer")
+                        if let end = model.awakeUntil {
+                            Text("until \(end, style: .time)")
+                        } else {
+                            Text("keep awake")
+                        }
+                    }
+                    .font(Typography.sans(12, weight: .medium))
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .help("choose how long to keep the display awake")
+                .accessibilityLabel("keep awake duration")
+                Toggle("keep display awake", isOn: Binding(
                     get: { model.isAwake },
                     set: { model.setAwake($0) }
                 ))
@@ -17,17 +60,24 @@ struct DashboardView: View {
                 .toggleStyle(.switch)
                 .tint(Appearance.awake)
                 .controlSize(.small)
-                .help(model.isAwake ? "Display awake: turn off" : "Keep display awake")
+                .help(model.isAwake ? "turn off keep awake" : "keep display awake")
             }
-            .padding(.bottom, 11)
+            .padding(.bottom, 15)
 
-            if model.isEditingAccounts {
-                AccountsEditor(model: model)
-            } else {
-                dashboard
+            // MenuBarExtra proposes a very short height when it first opens.
+            // Measure the rows independently and give the viewport a real height.
+            ScrollView {
+                mainContent
+                    .fixedSize(horizontal: false, vertical: true)
+                    .onGeometryChange(for: CGFloat.self) { proxy in
+                        proxy.size.height.rounded(.up)
+                    } action: { height in
+                        model.contentHeight = height
+                    }
             }
+            .frame(height: min(model.contentHeight, 660, (NSScreen.main?.visibleFrame.height ?? 800) - 200))
 
-            ForEach([model.assertionError, model.refreshError].compactMap { $0 }, id: \.self) { message in
+            ForEach([model.assertionError, model.refreshError, model.settingsError].compactMap { $0 }, id: \.self) { message in
                 Text(message)
                     .font(Typography.sans(12))
                     .foregroundStyle(Appearance.warning)
@@ -35,24 +85,25 @@ struct DashboardView: View {
                     .padding(.top, 10)
             }
 
-            Hairline().padding(.top, 11)
-            HStack(spacing: 14) {
+            Hairline().padding(.top, 15)
+            HStack(spacing: 11) {
                 Button {
                     model.refresh()
                 } label: {
-                    Label("Refresh", systemImage: "arrow.clockwise")
+                    Label("refresh", systemImage: "arrow.clockwise")
                 }
                 .disabled(model.isLoading)
+                .keyboardShortcut("r", modifiers: .command)
                 Button {
                     model.isEditingAccounts.toggle()
                 } label: {
                     if model.isEditingAccounts {
-                        Label("Done", systemImage: "checkmark")
+                        Label("done", systemImage: "checkmark")
                     } else {
-                        Label("Accounts", systemImage: "eye")
+                        Label("accounts", systemImage: "eye")
                     }
                 }
-                .help("Choose which AI accounts Insomnia shows")
+                .help("choose which ai accounts insomnia shows")
                 Spacer()
                 if model.isLoading { ProgressView().controlSize(.mini) }
                 if let refreshedAt = model.refreshedAt {
@@ -60,25 +111,56 @@ struct DashboardView: View {
                         .font(Typography.mono(10))
                         .foregroundStyle(Appearance.quiet)
                 }
-                Button("Quit") { NSApplication.shared.terminate(nil) }
+                Button {
+                    model.toggleNotifications()
+                } label: {
+                    Image(systemName: model.notifications ? "bell.fill" : "bell")
+                        .foregroundStyle(model.notifications ? Appearance.awake : Appearance.muted)
+                }
+                .accessibilityLabel(model.notifications ? "disable credit alerts" : "enable credit alerts")
+                .help(model.notifications ? "turn off credit notifications" : "notify me 14 days, 7 days, 1 day and 1 hour before credits expire")
+                Menu {
+                    Picker("appearance", selection: $theme) {
+                        Text("system").tag("system")
+                        Text("dawn").tag("dawn")
+                        Text("dusk").tag("dusk")
+                    }
+                    .pickerStyle(.inline)
+                } label: {
+                    Label("appearance", systemImage: "circle.lefthalf.filled")
+                        .labelStyle(.iconOnly)
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("appearance")
+                Button("quit") { NSApplication.shared.terminate(nil) }
             }
             .buttonStyle(.plain)
-            .font(Typography.sans(11, weight: .medium))
+            .font(Typography.sans(12, weight: .medium))
             .foregroundStyle(Appearance.muted)
-            .padding(.top, 9)
+            .padding(.top, 10)
         }
+        .environmentObject(model)
         .foregroundStyle(Appearance.text)
-        .padding(18)
-        .frame(width: 390)
+        .padding(15)
+        .frame(width: 400)
         .background(Appearance.background)
-        .preferredColorScheme(.dark)
-        .onAppear { model.refreshIfStale() }
+        // Apply casing only at presentation. Account keys retain their original spelling.
+        .textCase(.lowercase)
+        .onAppear {
+            applyTheme(theme)
+            model.refreshIfStale()
+        }
+        .onChange(of: theme) { applyTheme($0) }
     }
 
     private var dashboard: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            if !model.hasCards && model.refreshError == nil {
-                Text("Add an AI usage card to ~/.config/insomnia/config.toml to see usage here.")
+        VStack(alignment: .leading, spacing: 15) {
+            if model.isLoading && model.refreshedAt == nil {
+                Text("loading usage…").caption()
+            } else if !model.hasCards && model.refreshError == nil {
+                Text("add an ai usage card to ~/.config/insomnia/config.toml to see usage here.")
                     .font(Typography.sans(13))
                     .foregroundStyle(Appearance.muted)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -104,15 +186,15 @@ private struct AccountsEditor: View {
     @ObservedObject var model: DashboardModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 4) {
-                Text("Accounts")
-                    .font(Typography.sans(13, weight: .semibold))
-                Text("Hidden accounts aren't fetched or shown, here or in the terminal.")
+                Text("accounts")
+                    .font(Typography.display(17)).tracking(-0.85)
+                Text("hidden accounts aren't fetched or shown, here or in the terminal.")
                     .caption()
             }
             if model.content.accounts.isEmpty && model.hiddenAccounts.isEmpty {
-                Text("No AI accounts yet. Add the ai usage card with `make setup`.")
+                Text("no ai accounts yet. add the ai usage card with `make setup`.")
                     .font(Typography.sans(12))
                     .foregroundStyle(Appearance.muted)
             }
@@ -130,9 +212,7 @@ private struct AccountsEditor: View {
                 .lineLimit(1)
                 .truncationMode(.middle)
         }
-        .padding(.top, 12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .overlay(alignment: .top) { Hairline() }
+        .panel()
     }
 
     private func row(provider: AIProvider, name: String, visible: Bool) -> some View {
@@ -145,13 +225,13 @@ private struct AccountsEditor: View {
                 .font(Typography.sans(11))
                 .foregroundStyle(Appearance.muted)
                 .lineLimit(1)
-            Toggle("Show \(provider.label) \(name)", isOn: Binding(
+            Toggle("show \(provider.label) \(name)", isOn: Binding(
                 get: { visible },
                 set: { model.setHidden(!$0, service: provider.service, name: name) }
             ))
             .labelsHidden()
             .toggleStyle(.switch)
-            .tint(provider.color)
+            .tint(Appearance.awake)
             .controlSize(.mini)
         }
         .opacity(visible ? 1 : 0.55)
@@ -161,62 +241,162 @@ private struct AccountsEditor: View {
 private struct AccountSection: View {
     let category: AccountCategory
     let accounts: [AIAccount]
+    @AppStorage("enterpriseCollapsed") private var enterpriseCollapsed = false
+    @AppStorage("personalCollapsed") private var personalCollapsed = false
+
+    private var collapsed: Binding<Bool> {
+        category == .enterprise ? $enterpriseCollapsed : $personalCollapsed
+    }
+
+    private var creditAlert: String? {
+        let urgent = accounts.flatMap(\.creditExpiries).filter(\.urgent)
+        guard let first = urgent.first else { return nil }
+        return urgent.count == 1 ? "credits \(first.countdown)" : "\(urgent.count) credit grants expire soon"
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Text(category.title)
-                    .font(Typography.sans(13, weight: .semibold))
-                Spacer()
-                Text("\(accounts.count) \(accounts.count == 1 ? "account" : "accounts")")
-                    .caption()
+        VStack(alignment: .leading, spacing: 5) {
+            Button {
+                collapsed.wrappedValue.toggle()
+            } label: {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(category.title)
+                        .font(Typography.display(17)).tracking(-0.85)
+                    Spacer()
+                    if collapsed.wrappedValue, let creditAlert {
+                        Label(creditAlert, systemImage: "clock.badge.exclamationmark")
+                            .font(Typography.sans(12, weight: .semibold))
+                            .foregroundStyle(Appearance.danger)
+                    } else {
+                        Text("\(accounts.count) \(accounts.count == 1 ? "account" : "accounts")")
+                            .caption()
+                    }
+                    Image(systemName: collapsed.wrappedValue ? "chevron.right" : "chevron.down")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Appearance.muted)
+                }
+                .contentShape(Rectangle())
             }
-            ForEach(accounts) { account in
-                AccountView(account: account)
+            .buttonStyle(.plain)
+            .accessibilityValue(collapsed.wrappedValue ? "collapsed" : "expanded")
+            if !collapsed.wrappedValue {
+                ForEach(accounts) { account in
+                    AccountView(account: account)
+                }
             }
         }
-        .padding(.top, 12)
-        .overlay(alignment: .top) { Hairline() }
     }
 }
 
 private struct AccountView: View {
     let account: AIAccount
-
-    /// The account name carries its health: amber when warning or stale, red
-    /// when bad, dimmed when off (e.g. not logged in).
-    private var nameColor: Color {
-        switch account.health {
-        case .warn: Appearance.warning
-        case .bad: Appearance.danger
-        case .off: Appearance.quiet
-        case .good, nil: Appearance.muted
-        }
-    }
+    @EnvironmentObject private var model: DashboardModel
+    private var expanded: Bool { model.expandedHistory.contains(account.id) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 8) {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 5) {
                 ProviderMark(provider: account.provider)
                 Text(account.provider.label)
-                    .font(Typography.sans(12, weight: .medium))
-                Spacer(minLength: 8)
+                    .font(Typography.sans(12, weight: .bold))
                 Text(account.name)
                     .font(Typography.sans(11))
-                    .foregroundStyle(nameColor)
+                    .foregroundStyle(Appearance.muted)
                     .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(account.name.lowercased())
+                Spacer(minLength: 0)
+                if let usage = account.usage, !usage.offline {
+                    if usage.balance != nil || usage.spend != nil {
+                        Button {
+                            if expanded { model.expandedHistory.remove(account.id) }
+                            else { model.expandedHistory.insert(account.id) }
+                        } label: {
+                            Image(systemName: "chart.xyaxis.line")
+                                .foregroundStyle(expanded ? Appearance.awake : Appearance.muted)
+                        }
+                        .buttonStyle(.plain)
+                        .help("show or hide local usage history")
+                        .accessibilityLabel("usage history for \(account.name)")
+                    }
+                    Button { model.refresh(usage) } label: {
+                        if model.targetID == usage.id {
+                            ProgressView().controlSize(.mini)
+                        } else {
+                            Image(systemName: "arrow.clockwise").foregroundStyle(Appearance.muted)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(model.isLoading)
+                    .help("refresh only this account")
+                    .accessibilityLabel("refresh \(account.provider.label) \(account.name)")
+                }
+                if let stale = account.stale {
+                    Label(stale, systemImage: "clock")
+                        .font(Typography.sans(11, weight: .semibold))
+                        .padding(.horizontal, 5)
+                        .background(Appearance.warningSurface, in: RoundedRectangle(cornerRadius: 5))
+                        .fixedSize()
+                        .help("last saved reading. the provider could not be refreshed.")
+                }
+                if account.health == .bad || (account.health == .warn && account.stale == nil) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(account.health == .bad ? Appearance.danger : Appearance.warning)
+                        .accessibilityLabel(account.health == .bad ? "critical" : "warning")
+                }
             }
-            .opacity(account.health == .off ? 0.6 : 1)
-            if let detail = account.detail {
-                Text(detail)
-                    .caption()
-                    .padding(.leading, 26)
+            if let issue = account.usage?.issue {
+                Text(issue)
+                    .font(Typography.sans(12, weight: .semibold))
+                    .foregroundStyle(Appearance.danger)
+                    .help(issue == "sign-in needed" ? "Sign in with the provider again. For a saved login, capture it again." : "Use the refresh arrow to retry this account.")
+            }
+            if let amount = account.spend {
+                HStack(alignment: .center, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text("usage cost").font(Typography.sans(12, weight: .medium))
+                        if let detail = account.detail { Text(detail).caption() }
+                    }
+                    Spacer(minLength: 0)
+                    Text(amount)
+                        .font(.custom("Outfit-Bold", size: 21.25))
+                        .tracking(-0.7)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                        .layoutPriority(1)
+                }
+                .accessibilityElement(children: .combine)
+            } else if let detail = account.detail {
+                Text(detail).caption()
+            }
+            ForEach(Array(account.creditExpiries.enumerated()), id: \.offset) { _, expiry in
+                HStack(spacing: 7) {
+                    Image(systemName: expiry.urgent ? "clock.badge.exclamationmark" : "calendar")
+                        .foregroundStyle(expiry.urgent ? Appearance.danger : Appearance.muted)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(expiry.credits).font(Typography.sans(12, weight: .semibold))
+                        if let deadline = expiry.deadline { Text(deadline).caption() }
+                    }
+                    Spacer(minLength: 0)
+                    Text(expiry.countdown)
+                        .font(Typography.sans(12, weight: .semibold))
+                        .foregroundStyle(expiry.urgent ? Appearance.text : Appearance.muted)
+                        .fixedSize()
+                }
+                .padding(7)
+                .background(expiry.urgent ? Appearance.warningSurface : Appearance.background,
+                            in: RoundedRectangle(cornerRadius: 6))
+                .accessibilityElement(children: .combine)
+            }
+            if expanded, let usage = account.usage {
+                HistoryView(usage: usage, history: model.history)
             }
             ForEach(Array(account.meters.enumerated()), id: \.offset) { _, meter in
                 MeterRow(name: meter.name, percent: meter.percent, detail: meter.detail, tint: account.provider.color)
-                    .padding(.leading, 26)
             }
         }
+        .panel()
     }
 }
 
@@ -226,7 +406,7 @@ private struct CardView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             Text(card.title)
-                .font(Typography.sans(11, weight: .medium))
+                .font(Typography.sans(12, weight: .medium))
                 .foregroundStyle(Appearance.quiet)
             if let error = card.error {
                 Text(error).foregroundStyle(Appearance.warning).font(Typography.sans(12))
@@ -235,6 +415,7 @@ private struct CardView: View {
                 CardRowView(row: row)
             }
         }
+        .panel()
     }
 }
 
@@ -251,26 +432,24 @@ private struct CardRowView: View {
                     .foregroundStyle(Appearance.text)
                 Spacer()
             }
-            .padding(.top, 9)
+            .padding(.top, 10)
             .frame(maxWidth: .infinity, alignment: .leading)
             .overlay(alignment: .top) { Hairline() }
         } else if let percent = row.percent {
             MeterRow(name: row.name, percent: percent, detail: row.detail, tint: Appearance.muted.opacity(0.72))
-                .padding(.leading, 24)
         } else if let health = row.health {
-            HStack(alignment: .firstTextBaseline, spacing: 7) {
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
                 Text(row.name)
-                    .font(Typography.sans(11, weight: .medium))
+                    .font(Typography.sans(12, weight: .medium))
                 Spacer(minLength: 6)
                 if let detail = row.detail {
                     Text(detail)
-                        .font(Typography.sans(10))
+                        .font(Typography.sans(11))
                         .foregroundStyle(health == .bad ? Appearance.text : Appearance.muted)
                         .multilineTextAlignment(.trailing)
-                        .lineLimit(1)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            .padding(.leading, 24)
         } else {
             Text(row.name)
                 .font(Typography.sans(11))
@@ -279,7 +458,7 @@ private struct CardRowView: View {
     }
 }
 
-/// A labeled usage meter: name and percent above a thin bar, detail below.
+/// Compact inline gauge with the full reset and trend on the next line.
 struct MeterRow: View {
     let name: String
     let percent: UInt8
@@ -291,13 +470,16 @@ struct MeterRow: View {
             HStack {
                 Text(name)
                     .foregroundStyle(Appearance.muted)
-                Spacer()
+                    .frame(minWidth: 90, alignment: .leading)
+                    .lineLimit(2)
+                UsageBar(percent: percent, color: tint)
+                    .frame(minWidth: 50)
                 Text("\(percent)%")
+                    .frame(width: 36, alignment: .trailing)
                     .font(Typography.mono(11, weight: .semibold))
                     .foregroundStyle(percent >= Threshold.danger ? Appearance.danger : Appearance.text)
             }
-            .font(Typography.sans(11))
-            UsageBar(percent: percent, color: tint)
+            .font(Typography.sans(12, weight: .medium))
             if let detail {
                 Text(detail).caption()
             }
@@ -316,7 +498,8 @@ private struct UsageBar: View {
             context.fill(track, with: .color(Appearance.track))
             context.fill(used, with: .color(color))
         }
-        .frame(height: 2)
+        .frame(height: 5)
+        .clipShape(Capsule())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(percent) percent used")
     }

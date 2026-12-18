@@ -1,2 +1,9 @@
 /terminal/target
 /dist
+.DS_Store
+
+# Local usage state if XDG_CONFIG_HOME points at the checkout.
+/insomnia/ai-usage/
+/insomnia/config.toml
+/insomnia/usage-card
+/insomnia/ai-usage.sh

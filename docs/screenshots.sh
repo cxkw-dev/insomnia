@@ -65,18 +65,22 @@ command = 'cat "$docs/fixtures/ai-usage.txt"'
 title = "services"
 command = 'cat "$docs/fixtures/services.txt"'
 TOML
-ready="$work/window"
-XDG_CONFIG_HOME="$work/xdg" INSOMNIA_PREVIEW_READY="$ready" \
-  "$repo_root/dist/Insomnia Preview.app/Contents/MacOS/Insomnia" >/dev/null 2>&1 &
-app_pid=$!
-i=0
-until [ -s "$ready" ]; do
-  i=$((i + 1)); [ "$i" -lt 60 ] || { echo "screenshots: preview never loaded" >&2; exit 1; }
-  sleep 0.5
+for theme in dusk dawn; do
+  ready="$work/window-$theme"
+  XDG_CONFIG_HOME="$work/xdg" INSOMNIA_PREVIEW_READY="$ready" \
+    "$repo_root/dist/Insomnia Preview.app/Contents/MacOS/Insomnia" -appearance "$theme" >/dev/null 2>&1 &
+  app_pid=$!
+  i=0
+  until [ -s "$ready" ]; do
+    i=$((i + 1)); [ "$i" -lt 60 ] || { echo "screenshots: preview never loaded" >&2; exit 1; }
+    sleep 0.5
+  done
+  screencapture -x -o -l"$(cat "$ready")" "$work/popover.png"
+  kill "$app_pid"
+  wait "$app_pid" 2>/dev/null || true
+  app_pid=""
+  output="$docs/menubar.png"
+  if [ "$theme" = dawn ]; then output="$docs/menubar-dawn.png"; fi
+  "$work/frame" "$work/popover.png" "$output" 28
+  printf 'wrote %s\n' "$output"
 done
-screencapture -x -o -l"$(cat "$ready")" "$work/popover.png"
-kill "$app_pid"
-wait "$app_pid" 2>/dev/null || true
-app_pid=""
-"$work/frame" "$work/popover.png" "$docs/menubar.png" 28
-printf 'wrote %s\n' "$docs/menubar.png"
